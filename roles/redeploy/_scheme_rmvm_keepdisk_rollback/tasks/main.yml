@@ -51,10 +51,6 @@
         tasks_from: "get_cluster_hosts_state.yml"
       when: (canary_tidy_on_success is defined and canary_tidy_on_success|bool)
 
-    - name: _scheme_rmvm_keepdisk_rollback | Mark the redeploy successful so previous LUKS keys can be removed
-      ansible.builtin.set_fact:
-        _keepdisk_redeploy_ok: true
-
   rescue:
     - debug: msg="_scheme_rmvm_keepdisk_rollback | Rescuing"
 
@@ -99,11 +95,6 @@
       fail: { msg: ["Task '{{ansible_failed_task.name}}' failed in block (but rescued)", "{{ansible_failed_result.msg}}"] }
       when: ansible_failed_task is defined
   when: canary!="tidy"
-
-- name: _scheme_rmvm_keepdisk_rollback | Remove the previous LUKS key now that the new VM has unlocked the disks
-  ansible.builtin.include_tasks: luks_retire_keys.yml
-  when: _keepdisk_redeploy_ok | default(false) | bool
-
 
 - name: _scheme_rmvm_keepdisk_rollback | Tidy up powered-down, non-current instances.
   block:

@@ -12,6 +12,7 @@ cluster_vars:
 #        ssh_args (bastion_and_proxy): "{{ '-o ProxyCommand=\"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ./id_rsa__cv_bastion__' ~ cluster_name ~ ((' -o ProxyCommand=\\\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' bastion.example.com 22\\\"') if lookup('env', 'HTTP_PROXY') != '' else '') ~ ' user@bastion.example.com -W %h:%p\"' }}"
 #        ssh_priv_key: "{{ lookup('env', 'BASTION_SSH_PRIVATE_KEY_CONTENTS') | default ('') }}"       # NOTE: This can either be sourced from environment (BASTION_SSH_PRIVATE_KEY_CONTENTS), or defined inline here (perhaps vaulted).
 #    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+    luks_passphrase: "{{ lookup('env', 'LUKS_PASSPHRASE') }}"     # Password typed at boot for guest LUKS data volumes. Required when any auto_volume sets luks. Not written to the guest.
 
     hosttype_vars:
       sys:
@@ -27,7 +28,7 @@ cluster_vars:
         auto_volumes:
           - { mountpoint: "/", size_gb: 18, vdiskformat: "raw" }                            # root volume. interface: SCSI (default), SATA, or virtio. size_gb must be >= the clone source. vdiskformat: 'raw' or 'qcow2' (converted with qemu-img if it differs from the gold image; omitted = gold image format)
           - { mountpoint: "/media/mysvc1", size_gb: 1, fstype: "xfs" }
-          - { mountpoint: "/media/mysvc2", size_gb: 1, fstype: "ext4", opts: "noatime", vdiskformat: "raw" }  # 'raw' or 'qcow2' [default]. Optional guest LUKS: `luks: true` or `luks: { name: mysvc2 }`. The guest generates the key. Not valid on mountpoint '/'.
+          - { mountpoint: "/media/mysvc2", size_gb: 1, fstype: "ext4", opts: "noatime", vdiskformat: "raw" }  # 'raw' or 'qcow2' [default]. Optional guest LUKS: `luks: true` or `luks: { name: mysvc2 }`. Requires luks_passphrase, typed at boot. Not valid on mountpoint '/'.
         flavor: { num_cpus: "2", memory_mb: "2048" }
         version: "{{sys_version | default('')}}"
         networks: [ &sysdisks2_NET1 { interface_type: "bridge", source_dev: "br0" } ]

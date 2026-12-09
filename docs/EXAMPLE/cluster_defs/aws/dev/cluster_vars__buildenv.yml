@@ -17,6 +17,8 @@ cluster_vars:
 #        ssh_priv_key: "{{ lookup('env', 'BASTION_SSH_PRIVATE_KEY_CONTENTS') | default ('') }}"       # NOTE: This can either be sourced from environment (BASTION_SSH_PRIVATE_KEY_CONTENTS), or defined inline here (perhaps vaulted).
     termination_protection: "no"
 #    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+    # Password typed at boot for guest LUKS data volumes. Required when any auto_volume sets luks. Not written to the guest.
+    luks_passphrase: "{{ lookup('env', 'LUKS_PASSPHRASE') }}"
 
     hosttype_vars:
       sys:
@@ -34,7 +36,7 @@ cluster_vars:
       sysdisks2:
         auto_volumes:
           - { device_name: "/dev/sda1", mountpoint: "/", fstype: "ext4", volume_type: "gp3", volume_size: 8, encrypted: true, delete_on_termination: true }
-          - { device_name: "/dev/sdf", mountpoint: "/media/mysvc", fstype: "xfs", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true, perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc }. The guest generates the key. `encrypted` is EBS encryption, not LUKS.
+          - { device_name: "/dev/sdf", mountpoint: "/media/mysvc", fstype: "xfs", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true, perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc }. Requires luks_passphrase, typed at boot. `encrypted` is EBS encryption, not LUKS.
           - { device_name: "/dev/sdg", mountpoint: "/media/mysvc2", fstype: "xfs", opts: "noatime", volume_type: "gp3", volume_size: 1, iops: 3000, encrypted: true, delete_on_termination: true }
         version: "{{sysdisks_version | default('')}}"
         region_vars:

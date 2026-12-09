@@ -9,68 +9,6 @@
 
 - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | stop/ remove previous instance
   block:
-    # The keyfile is on the root disk, which is not moved. Copy it before power-off.
-    # Path must match luks_key_handoff in roles/config/tasks/disks_luks_open.yml.
-    - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Copy LUKS keys off the retiring VM before it is powered off
-      when: host_to_redeploy.auto_volumes | default([]) | selectattr('luks', 'defined') | selectattr('luks', 'truthy') | list | length > 0
-      block:
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Private directory for the LUKS key handoff
-          ansible.builtin.file:
-            path: "{{ item }}"
-            state: directory
-            mode: "0700"
-          loop:
-            - /tmp/clusterverse-luks-keys
-            - "/tmp/clusterverse-luks-keys/{{ cluster_name }}"
-            - "{{ luks_key_handoff_dir }}"
-          delegate_to: localhost
-          become: false
-
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Find LUKS keyfiles on the retiring VM
-          become: true
-          ansible.builtin.find:
-            paths: /etc/cryptsetup-keys.d
-            patterns: "*.key"
-            excludes: "*.key.new"
-            file_type: file
-          delegate_to: "{{ item.name }}"
-          loop: "{{ hosts_to_change }}"
-          register: r__luks_key_find
-          failed_when: false
-          ignore_unreachable: true
-
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Fetch LUKS keyfiles
-          become: true
-          ansible.builtin.fetch:
-            src: "{{ item.1.path }}"
-            dest: "{{ luks_key_handoff_dir }}/"
-            flat: true
-          delegate_to: "{{ item.0.item.name }}"
-          loop: "{{ r__luks_key_find.results | default([]) | subelements('files', skip_missing=True) }}"
-          loop_control:
-            label: "{{ item.1.path }}"
-          failed_when: false
-          ignore_unreachable: true
-
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | LUKS keyfiles now on the controller
-          ansible.builtin.set_fact:
-            luks_key_handoff_files: "{{ query('fileglob', luks_key_handoff_dir ~ '/*') | select('match', '^.+/[^/]+\\.key$') | list }}"
-
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Restrict fetched LUKS keyfiles
-          ansible.builtin.file:
-            path: "{{ item }}"
-            mode: "0600"
-          delegate_to: localhost
-          become: false
-          loop: "{{ luks_key_handoff_files }}"
-          loop_control:
-            label: "{{ item | basename }}"
-
-        - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Require a keyfile for every LUKS volume before power-off
-          ansible.builtin.assert:
-            that: luks_key_handoff_files | length >= (host_to_redeploy.auto_volumes | default([]) | selectattr('luks', 'defined') | selectattr('luks', 'truthy') | list | length)
-            fail_msg: "No LUKS keyfile was copied from the retiring VM ({{ hosts_to_change | map(attribute='name') | join(', ') }}). Refusing to power it off. The key is only on that VM's root disk, which is not moved, so the new VM would not be able to unlock the data disks."
-
     - name: _scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | run predeleterole role
       include_role:
         name: "{{predeleterole}}"
@@ -88,7 +26,6 @@
   vars:
     _host_to_redeploy_nosuffix: "{{host_to_redeploy.hostname | regex_replace('-(?!.*-).*')}}"   #Remove the cluster_suffix from the hostname
     hosts_to_change: "{{ cluster_hosts_state | to_json | from_json | json_query(\"[?tagslabels.cv__lifecycle_state!='current' && starts_with(name, '\" + _host_to_redeploy_nosuffix + \"')]\") }}"
-    luks_key_handoff_dir: "/tmp/clusterverse-luks-keys/{{ cluster_name }}/{{ host_to_redeploy.hostname }}"
 
 - name: "_scheme_rmvm_keepdisk_rollback/by_hosttype_by_host | Run {{deployplaybook}} to add {{host_to_redeploy.hostname}} to cluster (skipping post-redeploy readiness).  Note: If an argv tuple value starts with '{', or contains '={', surround it with single quotes to preserve as dict when re-parsed"
   dseeley.nested_playbook.nested_playbook:

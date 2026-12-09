@@ -155,6 +155,14 @@
         that: "(cluster_vars[buildenv].hosttype_vars | json_query(\"*.auto_volumes[] | [?mountpoint == '/' && luks]\") | default([], true) | length) == 0"
         fail_msg: "LUKS is not supported on the root volume (mountpoint '/')."
 
+    - name: preflight_late | LUKS volumes need a boot passphrase
+      ansible.builtin.assert:
+        that: luks_passphrase is string and luks_passphrase | length > 0 and luks_passphrase is not search('[\r\n]')
+        fail_msg: "cluster_vars[{{ buildenv }}].luks_passphrase must be a non-empty single line when an auto_volume sets luks. It is the password typed at boot, and it is not written to the guest."
+      when: (cluster_vars[buildenv].hosttype_vars | json_query("*.auto_volumes[] | [?luks]") | default([], true) | length) > 0
+      vars:
+        luks_passphrase: "{{ cluster_vars[buildenv].luks_passphrase | default('', true) }}"
+
     - name: preflight_late | LUKS on an LVM volume set is all or nothing
       ansible.builtin.assert:
         that: luks_lvm_mixed in [none, '']

@@ -3,6 +3,10 @@
 - name: config/disks_auto_cloud | cluster_hosts_target(inventory_hostname)
   debug: msg={{ cluster_hosts_target | json_query(\"[?hostname == '\" + inventory_hostname + \"'] \") }}
 
+- name: config/disks_auto_cloud | Clear the LUKS mapper index
+  ansible.builtin.set_fact:
+    disks_luks_mapper: {}
+
 - name: config/disks_auto_cloud | Mount block devices as individual disks
   block:
     - name: config/disks_auto_cloud | auto_vols
@@ -17,6 +21,15 @@
     - name: config/disks_auto_cloud | r__blockdevmap (pre-filesystem create)
       debug: msg={{r__blockdevmap}}
 
+    - name: config/disks_auto_cloud | Open LUKS containers
+      ansible.builtin.include_tasks: disks_luks_open.yml
+      loop: "{{ auto_vols | selectattr('luks', 'defined') | selectattr('luks', 'truthy') | list }}"
+      loop_control:
+        loop_var: luks_vol
+        label: "{{ luks_vol.mountpoint }}"
+      vars:
+        luks_raw_device: "{{ r__blockdevmap.device_map | json_query(\"[?device_name_cloud == '\" + luks_vol.device_name + \"' && TYPE=='disk' && parttable_type=='' && MOUNTPOINT==''].device_name_os | [0]\") | default('', true) }}"
+
     - name: config/disks_auto_cloud | Create filesystem (partitionless)
       become: true
       community.general.filesystem:
@@ -25,7 +38,28 @@
       loop: "{{auto_vols}}"
       vars:
         _dev: "{{ r__blockdevmap.device_map | json_query(\"[?device_name_cloud == '\" + item.device_name + \"' && TYPE=='disk' && parttable_type=='' && FSTYPE=='' && MOUNTPOINT==''].device_name_os | [0]\") }}"
-      when: _dev is truthy
+      when: _dev is truthy and (item.luks | default(false)) is not truthy
+
+    - name: config/disks_auto_cloud | See if each LUKS mapper already has a filesystem
+      become: true
+      ansible.builtin.command: blkid -o value -s TYPE /dev/mapper/{{ disks_luks_mapper[item.device_name] }}
+      register: r__luks_mapper_fs
+      changed_when: false
+      failed_when: r__luks_mapper_fs.rc not in [0, 2]
+      loop: "{{ auto_vols | selectattr('luks', 'defined') | selectattr('luks', 'truthy') | list }}"
+      loop_control:
+        label: "{{ item.mountpoint }}"
+
+    - name: config/disks_auto_cloud | Create filesystem on LUKS mapper
+      become: true
+      community.general.filesystem:
+        fstype: "{{ item.item.fstype }}"
+        dev: "/dev/mapper/{{ disks_luks_mapper[item.item.device_name] }}"
+        force: false
+      loop: "{{ r__luks_mapper_fs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.mountpoint }}"
+      when: item.stdout | default('') | trim == ''
 
     - name: config/disks_auto_cloud | Get the block device information (post-filesystem create), to get the block IDs for mounting
       dseeley.blockdevmap.blockdevmap:
@@ -40,14 +74,16 @@
       become: true
       ansible.posix.mount:
         path: "{{ item.mountpoint }}"
-        src: "UUID={{ _UUID }}"
+        src: "{{ _src }}"
         fstype: "{{ item.fstype }}"
         state: mounted
-        opts: "{{ '_netdev' ~ (',' ~ item.opts if item.opts is defined and item.opts else '') }}"
+        opts: "{{ _opts_base ~ (',' ~ item.opts if item.opts is defined and item.opts else '') }}"
       loop: "{{auto_vols}}"
       vars:
         _UUID: "{{ r__blockdevmap.device_map | json_query(\"[?device_name_cloud == '\" + item.device_name + \"' && TYPE=='disk'].UUID | [0]\") }}"
-      when: _UUID is truthy
+        _src: "{{ ('/dev/mapper/' ~ disks_luks_mapper[item.device_name]) if ((item.luks | default(false)) is truthy) else ('UUID=' ~ _UUID if _UUID else '') }}"
+        _opts_base: "{{ '_netdev,nofail,x-systemd.device-timeout=30s' if ((item.luks | default(false)) is truthy) else '_netdev' }}"
+      when: _src | length > 0
       register: r__mount
 
     - name: config/disks_auto_cloud | debug r__mount
@@ -142,11 +178,23 @@
         - name: config/disks_auto_cloud/lvm | raid_vols_devices
           debug: msg={{ raid_vols_devices }}
 
+        - name: config/disks_auto_cloud/lvm | Open LUKS on each physical volume
+          ansible.builtin.include_tasks: disks_luks_open.yml
+          loop: "{{ raid_vols }}"
+          loop_control:
+            loop_var: luks_vol
+            label: "{{ luks_vol.device_name | default(luks_vol.mountpoint) }}"
+          when: (luks_vol.luks | default(false)) is truthy
+          vars:
+            luks_raw_device: "{{ r__blockdevmap.device_map | json_query(\"[?device_name_cloud == '\" + luks_vol.device_name + \"' && TYPE=='disk' && parttable_type==''].device_name_os | [0]\") | default('', true) }}"
+
         - name: config/disks_auto_cloud/lvm | Create a volume group from all block devices
           become: true
           community.general.lvg:
             vg: "{{ lvmparams.vg_name }}"
-            pvs: "{{ raid_vols_devices | map(attribute='device_name_os') | sort | join(',') }}"
+            pvs: "{{ _pvs | sort | join(',') }}"
+          vars:
+            _pvs: "{{ (raid_vols | map(attribute='device_name') | map('extract', disks_luks_mapper) | map('regex_replace', '^(.*)$', '/dev/mapper/\\1') | list) if ((raid_vols[0].luks | default(false)) is truthy) else (raid_vols_devices | map(attribute='device_name_os') | list) }}"
 
         - name: config/disks_auto_cloud/lvm | Create a logical volume from volume group
           become: true
@@ -155,13 +203,20 @@
             lv: "{{ lvmparams.lv_name }}"
             size: "{{ lvmparams.lv_size }}"
 
+        - name: config/disks_auto_cloud/lvm | See if the logical volume already has a filesystem
+          become: true
+          ansible.builtin.command: blkid -o value -s TYPE /dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}
+          register: r__lv_fstype
+          changed_when: false
+          failed_when: r__lv_fstype.rc not in [0, 2]
+
         - name: config/disks_auto_cloud/lvm | Create filesystem(s) on attached volume(s)
           become: true
           community.general.filesystem:
             fstype: "{{ raid_vols[0].fstype }}"
             dev: "/dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}"
             force: false       # This doesn't appear to prevent the '-F' option being sent to mkfs
-          when: (raid_vols_devices | json_query('[?FSTYPE==``]') | length) == (raid_vols_devices | length)
+          when: r__lv_fstype.stdout | trim == ''
 
         - name: config/disks_auto_cloud/lvm | Mount created filesytem(s) persistently
           become: true
@@ -170,7 +225,7 @@
             src: "/dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}"
             fstype: "{{ raid_vols[0].fstype }}"
             state: mounted
-            opts: "{{ '_netdev' ~ (',' ~ raid_vols[0].opts if raid_vols[0].opts is defined and raid_vols[0].opts else '') }}"
+            opts: "{{ ('_netdev,nofail,x-systemd.device-timeout=30s' if ((raid_vols[0].luks | default(false)) is truthy) else '_netdev') ~ (',' ~ raid_vols[0].opts if raid_vols[0].opts is defined and raid_vols[0].opts else '') }}"
           register: r__mount
 
         - name: config/disks_auto_cloud/lvm | debug r__mount

@@ -150,6 +150,31 @@
       ansible.builtin.assert: { that: "cluster_vars.dns_nameserver_zone is regex('.*\\.$')", fail_msg: "For GCP, ensure cluster_vars.dns_nameserver_zone ({{cluster_vars.dns_nameserver_zone}}) has a '.' at the end." }
       when: cluster_vars.cloud_type == "gcp"
 
+    - name: preflight_late | LUKS is only for non-root volumes
+      ansible.builtin.assert:
+        that: "(cluster_vars[buildenv].hosttype_vars | json_query(\"*.auto_volumes[] | [?mountpoint == '/' && luks]\") | default([], true) | length) == 0"
+        fail_msg: "LUKS is not supported on the root volume (mountpoint '/')."
+
+    - name: preflight_late | LUKS on an LVM volume set is all or nothing
+      ansible.builtin.assert:
+        that: luks_lvm_mixed in [none, '']
+        fail_msg: "When lvmparams is set, every non-root auto_volume must set luks, or none of them ({{ luks_lvm_mixed }})."
+      vars:
+        luks_lvm_mixed: >-
+          {%- set ns = namespace(bad=[]) -%}
+          {%- for hosttype in cluster_vars[buildenv].hosttype_vars | dict2items -%}
+            {%- if hosttype.value.lvmparams | default({}) -%}
+              {%- set flags = namespace(vals=[]) -%}
+              {%- for vol in hosttype.value.auto_volumes | default([]) if (vol.mountpoint | default('')) != '/' -%}
+                {%- set flags.vals = flags.vals + [(vol.luks | default(false) is truthy)] -%}
+              {%- endfor -%}
+              {%- if flags.vals and ((flags.vals | unique | length) > 1) -%}
+                {%- set ns.bad = ns.bad + [hosttype.key] -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ ns.bad | join(' ') }}
+
     - name: preflight_late | Validate volume mountpoints
       ansible.builtin.assert:
         that: problematic_volume_mountpoints in [none, '']

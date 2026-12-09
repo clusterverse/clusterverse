@@ -1,0 +1,281 @@
+---
+# Open one LUKS container and record it in /etc/crypttab.
+#
+# Required vars:
+#   luks_raw_device: OS path of the block device to format/open
+#   luks_vol:        auto_volume with luks: true, or luks: { name: <mapper> }.
+#
+# Without luks.name, the mapper name is cv- plus device_name, volname, or mountpoint.
+# The key is a random 4096-byte file at /etc/cryptsetup-keys.d/<name>.key (mode 0400).
+# A re-run on the same VM keeps that file. An existing non-LUKS signature is refused,
+# and an existing LUKS header is never formatted.
+#
+# Keep-disk redeploy copies the retiring VM's key to
+# /tmp/clusterverse-luks-keys/<cluster_name>/<hostname>/<name>.key on the controller
+# before powering that VM off. This file must keep that path. When the file is
+# present, a new 4096-byte key is enrolled and installed here. The previous slot
+# is left in place until the redeploy scheme has succeeded, so a rollback can
+# still unlock the disk. The replacement key is stored beside it as <name>.key.new
+# so a retry enrolls the same key instead of filling another slot.
+# disks_luks_mapper records the mapper name, keyed by the raw device and by
+# device_name or volname, for the mkfs and mount tasks that follow.
+
+- name: "config/disks_luks | Open {{ luks_vol.mountpoint | default(luks_raw_device) }}"
+  block:
+    - name: "config/disks_luks | LUKS volume has a block device ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: luks_raw_device | default('') | length > 0
+        fail_msg: "No block device found for LUKS volume {{ luks_vol.mountpoint | default('?') }} ({{ luks_vol.device_name | default(luks_vol.volname | default('')) }})."
+
+    - name: config/disks_luks | Read the current signature
+      become: true
+      ansible.builtin.command: blkid -o value -s TYPE {{ luks_raw_device }}
+      register: r__luks_existing_type
+      changed_when: false
+      failed_when: r__luks_existing_type.rc not in [0, 2]
+
+    - name: "config/disks_luks | Refuse to LUKS-format a device that already has another signature ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: r__luks_existing_type.stdout | trim in ['', 'crypto_LUKS']
+        fail_msg: "Refusing to create LUKS on {{ luks_raw_device }} ({{ luks_vol.mountpoint | default('') }}): it already has a {{ r__luks_existing_type.stdout | trim }} signature."
+
+    - name: config/disks_luks | Look for a keep-disk handoff key on the controller
+      ansible.builtin.stat:
+        path: "{{ luks_key_handoff }}"
+      delegate_to: localhost
+      become: false
+      register: r__luks_handoff
+
+    - name: config/disks_luks | Look for a replacement key already chosen for this redeploy
+      ansible.builtin.stat:
+        path: "{{ luks_key_handoff_new }}"
+      delegate_to: localhost
+      become: false
+      register: r__luks_handoff_new
+
+    - name: "config/disks_luks | Refuse to format a disk that a saved redeploy key expects to be LUKS ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: not (r__luks_handoff.stat.exists and (r__luks_existing_type.stdout | trim == ''))
+        fail_msg: "A keep-disk key was saved for {{ luks_dm_name }}, but {{ luks_raw_device }} has no LUKS header. Refusing to format it."
+
+    - name: config/disks_luks | Ensure the keyfile directory exists
+      become: true
+      ansible.builtin.file:
+        path: /etc/cryptsetup-keys.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: "config/disks_luks | Enroll a new key from the keep-disk handoff ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_handoff.stat.exists
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+      block:
+        - name: config/disks_luks | Ensure the staged-key directory exists
+          become: true
+          ansible.builtin.file:
+            path: /run/clusterverse-luks
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: config/disks_luks | Stage the previous key on the guest
+          become: true
+          ansible.builtin.copy:
+            src: "{{ luks_key_handoff }}"
+            dest: "{{ luks_key_old }}"
+            owner: root
+            group: root
+            mode: "0400"
+          no_log: true
+
+        - name: config/disks_luks | Stage the replacement key when this redeploy already chose one
+          become: true
+          ansible.builtin.copy:
+            src: "{{ luks_key_handoff_new }}"
+            dest: "{{ luks_key_new }}"
+            owner: root
+            group: root
+            mode: "0400"
+          no_log: true
+          when: r__luks_handoff_new.stat.exists
+
+        - name: config/disks_luks | Test the previous key
+          become: true
+          ansible.builtin.command: cryptsetup open --test-passphrase --key-file {{ luks_key_old }} {{ luks_raw_device }}
+          register: r__luks_old_key
+          changed_when: false
+          failed_when: r__luks_old_key.rc != 0 and 'No key available with this passphrase' not in ((r__luks_old_key.stderr | default('')) ~ (r__luks_old_key.stdout | default(''))) and 'No usable keyslot' not in ((r__luks_old_key.stderr | default('')) ~ (r__luks_old_key.stdout | default('')))
+
+        - name: config/disks_luks | Test the replacement key
+          become: true
+          ansible.builtin.command: cryptsetup open --test-passphrase --key-file {{ luks_key_new }} {{ luks_raw_device }}
+          register: r__luks_new_key
+          changed_when: false
+          failed_when: r__luks_new_key.rc != 0 and 'No key available with this passphrase' not in ((r__luks_new_key.stderr | default('')) ~ (r__luks_new_key.stdout | default(''))) and 'No usable keyslot' not in ((r__luks_new_key.stderr | default('')) ~ (r__luks_new_key.stdout | default('')))
+          when: r__luks_handoff_new.stat.exists
+
+        - name: config/disks_luks | Remember whether the replacement key already unlocks this volume
+          ansible.builtin.set_fact:
+            luks_new_key_ok: "{{ (r__luks_handoff_new.stat.exists and (r__luks_new_key.rc | default(1) == 0)) | bool }}"
+
+        - name: "config/disks_luks | Saved key must unlock the existing container ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+          ansible.builtin.assert:
+            that: (r__luks_old_key.rc | default(1) == 0) or luks_new_key_ok
+            fail_msg: "Neither the saved key nor the replacement key unlocks {{ luks_raw_device }} ({{ luks_dm_name }}). Refusing to format the existing LUKS volume."
+
+        - name: config/disks_luks | Generate and enroll a replacement key
+          when: not luks_new_key_ok
+          block:
+            - name: config/disks_luks | Previous key is required to enroll the replacement
+              ansible.builtin.assert:
+                that: r__luks_old_key.rc | default(1) == 0
+                fail_msg: "Cannot enroll a new key on {{ luks_raw_device }}: the saved key does not unlock it."
+
+            - name: config/disks_luks | Generate a 4096-byte replacement key
+              become: true
+              ansible.builtin.command:
+                argv:
+                  - dd
+                  - if=/dev/urandom
+                  - of={{ luks_key_new }}
+                  - bs=4096
+                  - count=1
+
+            - name: config/disks_luks | Restrict the replacement key
+              become: true
+              ansible.builtin.file:
+                path: "{{ luks_key_new }}"
+                owner: root
+                group: root
+                mode: "0400"
+
+            - name: config/disks_luks | Enroll the replacement key
+              become: true
+              community.crypto.luks_device:
+                device: "{{ luks_raw_device }}"
+                state: present
+                keyfile: "{{ luks_key_old }}"
+                new_keyfile: "{{ luks_key_new }}"
+
+            - name: config/disks_luks | Keep the replacement key on the controller for a retry
+              become: true
+              ansible.builtin.fetch:
+                src: "{{ luks_key_new }}"
+                dest: "{{ luks_key_handoff | dirname }}/"
+                flat: true
+
+            - name: config/disks_luks | Restrict the controller copy of the replacement key
+              ansible.builtin.file:
+                path: "{{ luks_key_handoff_new }}"
+                mode: "0600"
+              delegate_to: localhost
+              become: false
+
+        - name: config/disks_luks | Install the replacement key for crypttab
+          become: true
+          ansible.builtin.copy:
+            src: "{{ luks_key_new }}"
+            dest: "{{ luks_keyfile }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0400"
+          no_log: true
+
+        - name: config/disks_luks | Remove staged keys from the guest
+          become: true
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ luks_key_old }}"
+            - "{{ luks_key_new }}"
+          loop_control:
+            label: "{{ item | basename }}"
+
+    - name: "config/disks_luks | Existing container must already have its key ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - not r__luks_handoff.stat.exists
+      block:
+        - name: config/disks_luks | Stat the installed keyfile
+          become: true
+          ansible.builtin.stat:
+            path: "{{ luks_keyfile }}"
+          register: r__luks_keyfile_stat
+
+        - name: config/disks_luks | Test the installed key
+          become: true
+          ansible.builtin.command: cryptsetup open --test-passphrase --key-file {{ luks_keyfile }} {{ luks_raw_device }}
+          register: r__luks_installed_key
+          changed_when: false
+          failed_when: r__luks_installed_key.rc != 0 and 'No key available with this passphrase' not in ((r__luks_installed_key.stderr | default('')) ~ (r__luks_installed_key.stdout | default(''))) and 'No usable keyslot' not in ((r__luks_installed_key.stderr | default('')) ~ (r__luks_installed_key.stdout | default('')))
+          when: r__luks_keyfile_stat.stat.exists
+
+        - name: config/disks_luks | Refuse to replace a missing or wrong key on an existing container
+          ansible.builtin.assert:
+            that:
+              - r__luks_keyfile_stat.stat.exists | default(false)
+              - r__luks_installed_key.rc | default(1) == 0
+            fail_msg: "{{ luks_raw_device }} is already LUKS and {{ luks_keyfile }} is missing or does not unlock it. Refusing to format it."
+
+    - name: "config/disks_luks | Generate a 4096-byte key for a new container ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when: r__luks_existing_type.stdout | trim == ''
+      block:
+        - name: config/disks_luks | Generate the keyfile
+          become: true
+          ansible.builtin.command:
+            argv:
+              - dd
+              - if=/dev/urandom
+              - of={{ luks_keyfile }}
+              - bs=4096
+              - count=1
+            creates: "{{ luks_keyfile }}"
+
+        - name: config/disks_luks | Restrict the keyfile
+          become: true
+          ansible.builtin.file:
+            path: "{{ luks_keyfile }}"
+            owner: root
+            group: root
+            mode: "0400"
+
+    - name: config/disks_luks | Create and open the LUKS container
+      become: true
+      community.crypto.luks_device:
+        device: "{{ luks_raw_device }}"
+        name: "{{ luks_dm_name }}"
+        keyfile: "{{ luks_keyfile }}"
+        state: opened
+
+    - name: config/disks_luks | Read the LUKS container UUID
+      become: true
+      ansible.builtin.command: cryptsetup luksUUID {{ luks_raw_device }}
+      register: r__luks_uuid
+      changed_when: false
+
+    - name: config/disks_luks | Persist the unlock in crypttab
+      become: true
+      community.general.crypttab:
+        name: "{{ luks_dm_name }}"
+        backing_device: "UUID={{ r__luks_uuid.stdout | trim }}"
+        password: "{{ luks_keyfile }}"
+        opts: luks,nofail,keyfile-size=4096
+        state: present
+
+    - name: config/disks_luks | Remember the mapper name
+      ansible.builtin.set_fact:
+        disks_luks_mapper: "{{ disks_luks_mapper | default({}) | combine({ (luks_raw_device): luks_dm_name, (_luks_key): luks_dm_name }) }}"
+      vars:
+        _luks_key: "{{ luks_vol.device_name | default(luks_vol.volname | default(luks_vol.mountpoint, true), true) }}"
+  vars:
+    luks_dm_name: "{{ luks_vol.luks.name if ((luks_vol.luks | default(false)) is mapping and (luks_vol.luks.name | default('', true) | length) > 0) else ('cv-' ~ ((luks_vol.device_name | default(luks_vol.volname | default(luks_vol.mountpoint | default('vol', true), true), true)) | regex_replace('[^A-Za-z0-9_.-]', '-') | regex_replace('^-+|-+$', '') | default('vol', true))) }}"
+    luks_keyfile: "/etc/cryptsetup-keys.d/{{ luks_dm_name }}.key"
+    luks_key_handoff: "/tmp/clusterverse-luks-keys/{{ cluster_name }}/{{ inventory_hostname }}/{{ luks_dm_name }}.key"
+    luks_key_handoff_new: "/tmp/clusterverse-luks-keys/{{ cluster_name }}/{{ inventory_hostname }}/{{ luks_dm_name }}.key.new"
+    luks_key_old: "/run/clusterverse-luks/{{ luks_dm_name }}.old"
+    luks_key_new: "/run/clusterverse-luks/{{ luks_dm_name }}.key.new"

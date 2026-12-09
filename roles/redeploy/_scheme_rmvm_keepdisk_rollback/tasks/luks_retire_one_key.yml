@@ -1,0 +1,82 @@
+---
+# luks_handoff_host and luks_old_key are set by the caller.
+# The new key is already installed on the guest. Remove the previous slot
+# only after that key has been checked.
+
+- name: "_scheme_rmvm_keepdisk_rollback | Retire previous key {{ luks_old_key.path | basename }}"
+  vars:
+    luks_retire_hostname: "{{ luks_handoff_host.path | basename }}"
+    luks_dm_name: "{{ luks_old_key.path | basename | regex_replace('\\.key$', '') }}"
+    luks_key_old: "/run/clusterverse-luks/{{ luks_old_key.path | basename | regex_replace('\\.key$', '') }}.old"
+  block:
+    - name: "_scheme_rmvm_keepdisk_rollback | Ensure the staged-key directory exists on {{ luks_retire_hostname }}"
+      become: true
+      ansible.builtin.file:
+        path: /run/clusterverse-luks
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      delegate_to: "{{ luks_retire_hostname }}"
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Stage {{ luks_dm_name }} previous key on {{ luks_retire_hostname }}"
+      become: true
+      ansible.builtin.copy:
+        src: "{{ luks_old_key.path }}"
+        dest: "{{ luks_key_old }}"
+        owner: root
+        group: root
+        mode: "0400"
+      delegate_to: "{{ luks_retire_hostname }}"
+      no_log: true
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Read the open container for {{ luks_dm_name }}"
+      become: true
+      ansible.builtin.command: cryptsetup status {{ luks_dm_name }}
+      delegate_to: "{{ luks_retire_hostname }}"
+      register: r__luks_status
+      changed_when: false
+      failed_when: false
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Device for {{ luks_dm_name }}"
+      ansible.builtin.set_fact:
+        luks_retire_device: "{{ r__luks_status.stdout | default('') | regex_findall('(?m)^\\s*device:\\s+(\\S+)') | first | default('') }}"
+
+    - name: "_scheme_rmvm_keepdisk_rollback | {{ luks_dm_name }} must be open before the previous key is removed"
+      ansible.builtin.assert:
+        that: luks_retire_device | length > 0
+        fail_msg: "LUKS volume {{ luks_dm_name }} is not open on {{ luks_retire_hostname }}, so the previous key was left enrolled."
+
+    - name: "_scheme_rmvm_keepdisk_rollback | The installed key must unlock {{ luks_dm_name }} before the previous key is removed"
+      become: true
+      ansible.builtin.command: cryptsetup open --test-passphrase --key-file /etc/cryptsetup-keys.d/{{ luks_dm_name }}.key {{ luks_retire_device }}
+      delegate_to: "{{ luks_retire_hostname }}"
+      changed_when: false
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Remove the previous key from {{ luks_dm_name }}"
+      become: true
+      community.crypto.luks_device:
+        device: "{{ luks_retire_device }}"
+        state: present
+        remove_keyfile: "{{ luks_key_old }}"
+      delegate_to: "{{ luks_retire_hostname }}"
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Confirm the previous key no longer unlocks {{ luks_dm_name }}"
+      become: true
+      ansible.builtin.command: cryptsetup open --test-passphrase --key-file {{ luks_key_old }} {{ luks_retire_device }}
+      delegate_to: "{{ luks_retire_hostname }}"
+      register: r__luks_old_gone
+      changed_when: false
+      failed_when: false
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Previous key for {{ luks_dm_name }} must be gone"
+      ansible.builtin.assert:
+        that: r__luks_old_gone.rc | default(0) != 0
+        fail_msg: "The previous key for {{ luks_dm_name }} still unlocks {{ luks_retire_device }}."
+
+    - name: "_scheme_rmvm_keepdisk_rollback | Remove the staged previous key for {{ luks_dm_name }}"
+      become: true
+      ansible.builtin.file:
+        path: "{{ luks_key_old }}"
+        state: absent
+      delegate_to: "{{ luks_retire_hostname }}"

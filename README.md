@@ -129,6 +129,13 @@ Unlike conventional Ansible playbooks (which typcially manage configuration on e
   ```
 
 
+### LUKS on mapped data volumes
+Non-root `auto_volumes` can be encrypted with LUKS before they are formatted. Set `luks: true` on the volume, or `luks: { name: mysvc1 }` to choose the `/dev/mapper` name. If you omit `name`, the mapper name is `cv-` plus `device_name`, `volname`, or `mountpoint`.
+
+The guest generates a random 4096-byte key at `/etc/cryptsetup-keys.d/<name>.key` (mode `0400`) and records the volume in `/etc/crypttab`. A later config run on the same VM keeps that key. On Ubuntu 24.10 and later, and on other releases that package it separately, `systemd-cryptsetup` is installed when the package exists so crypttab is applied at boot. A keep-disk redeploy copies the key off the retiring VM before it is powered off, enrolls a new key on the moved disk, and deletes the previous slot only after the new VM has unlocked it. A redeploy that replaces the disks just gets a new key. An existing filesystem signature is not formatted, and an existing LUKS header is not formatted either. This is guest encryption. Provider encryption, such as AWS `encrypted: true`, is separate and can be used as well.
+
+`mountpoint: "/"` cannot be LUKS-encrypted here. When `lvmparams` is set, either every non-root volume sets `luks` or none do. Each disk is opened with LUKS and LVM is built on the mapped devices. Disks that share a mountpoint need a distinct `device_name` or `volname`, or set `luks.name`. The keyfile is on the root disk, so it is not on a disk the keep-disk scheme moves. See `docs/EXAMPLE/cluster_defs/libvirt/dev/cluster_vars__buildenv.yml`.
+
 ### DNS
 DNS is optional.  If unset, no DNS names will be created.  If DNS is required, you will need a DNS zone delegated to one of the following:
 + AWS Route53

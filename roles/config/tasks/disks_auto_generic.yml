@@ -18,7 +18,7 @@
         {%- set blkvolloop = namespace(break=false) -%}
         {%- for blkvol in ns.available_blkvols if not blkvolloop.break -%}
           {%- if (autovol.volume_size * 1073741824 | int) == (blkvol['SIZE'] | int) -%}
-            {%- set ns.res = ns.res + [{ 'device': blkvol['device_name_os'], 'mountpoint': autovol.mountpoint, 'fstype': autovol.fstype, 'perms': autovol.perms | default({}) }] -%}
+            {%- set ns.res = ns.res + [{ 'device': blkvol['device_name_os'], 'mountpoint': autovol.mountpoint, 'fstype': autovol.fstype, 'perms': autovol.perms | default({}), 'opts': autovol.opts | default(''), 'luks': autovol.luks | default(false), 'device_name': autovol.device_name | default('', true), 'volname': autovol.volname | default('', true) }] -%}
             {%- set ns.available_blkvols = ns.available_blkvols | reject('equalto', blkvol) | list -%}
             {%- set blkvolloop.break = true -%}
           {%- endif -%}
@@ -29,9 +29,22 @@
 - name: config/disks_auto_generic | disks_auto_generic__hostvols
   debug: msg={{disks_auto_generic__hostvols}}
 
+- name: config/disks_auto_generic | Clear the LUKS mapper index
+  ansible.builtin.set_fact:
+    disks_luks_mapper: {}
+
 - name: config/disks_auto_generic | Mount block devices as individual disks
   block:
-    # Create partition-less filesystems.
+    - name: config/disks_auto_generic | Open LUKS containers
+      ansible.builtin.include_tasks: disks_luks_open.yml
+      loop: "{{ disks_auto_generic__hostvols | selectattr('luks') | list }}"
+      loop_control:
+        loop_var: luks_vol
+        label: "{{ luks_vol.mountpoint }}"
+      vars:
+        luks_raw_device: "{{ luks_vol.device }}"
+
+    # Create partition-less filesystems. LUKS volumes are formatted on the mapper, not the raw device.
     - name: config/disks_auto_generic | Create filesystem(s) on attached volume(s)
       become: true
       community.general.filesystem:
@@ -39,15 +52,37 @@
         dev: "{{ item.device }}"
         force: false
       with_items: "{{ disks_auto_generic__hostvols }}"
+      when: not item.luks
+
+    - name: config/disks_auto_generic | See if each LUKS mapper already has a filesystem
+      become: true
+      ansible.builtin.command: blkid -o value -s TYPE /dev/mapper/{{ disks_luks_mapper[item.device] }}
+      register: r__luks_mapper_fs
+      changed_when: false
+      failed_when: r__luks_mapper_fs.rc not in [0, 2]
+      loop: "{{ disks_auto_generic__hostvols | selectattr('luks') | list }}"
+      loop_control:
+        label: "{{ item.mountpoint }}"
+
+    - name: config/disks_auto_generic | Create filesystem on LUKS mapper
+      become: true
+      community.general.filesystem:
+        fstype: "{{ item.item.fstype }}"
+        dev: "/dev/mapper/{{ disks_luks_mapper[item.item.device] }}"
+        force: false
+      loop: "{{ r__luks_mapper_fs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.mountpoint }}"
+      when: item.stdout | default('') | trim == ''
 
     - name: config/disks_auto_generic | Mount created filesytem(s) persistently
       become: true
       ansible.posix.mount:
         path: "{{ item.mountpoint }}"
-        src: "{{ item.device }}"
+        src: "{{ ('/dev/mapper/' ~ disks_luks_mapper[item.device]) if item.luks else item.device }}"
         fstype: "{{ item.fstype }}"
         state: mounted
-        opts: "{{ '_netdev' ~ (',' ~ item.opts if item.opts is defined and item.opts else '') }}"
+        opts: "{{ ('_netdev,nofail,x-systemd.device-timeout=30s' if item.luks else '_netdev') ~ (',' ~ item.opts if item.opts is defined and item.opts else '') }}"
       with_items: "{{ disks_auto_generic__hostvols }}"
 
     - name: config/disks_auto_generic | change ownership of mountpoint (if set)
@@ -82,11 +117,23 @@
         - name: config/disks_auto_generic/lvm | raid_vols_devices
           debug: msg={{ raid_vols_devices }}
 
+        - name: config/disks_auto_generic/lvm | Open LUKS on each physical volume
+          ansible.builtin.include_tasks: disks_luks_open.yml
+          loop: "{{ disks_auto_generic__hostvols }}"
+          loop_control:
+            loop_var: luks_vol
+            label: "{{ luks_vol.mountpoint }}"
+          when: luks_vol.luks
+          vars:
+            luks_raw_device: "{{ luks_vol.device }}"
+
         - name: config/disks_auto_generic/lvm | Create a volume group from all block devices
           become: true
           community.general.lvg:
             vg: "{{ lvmparams.vg_name }}"
-            pvs: "{{ raid_vols_devices | sort | join(',') }}"
+            pvs: "{{ _pvs | sort | join(',') }}"
+          vars:
+            _pvs: "{{ (disks_auto_generic__hostvols | map(attribute='device') | map('extract', disks_luks_mapper) | map('regex_replace', '^(.*)$', '/dev/mapper/\\1') | list) if disks_auto_generic__hostvols[0].luks else raid_vols_devices }}"
 
         - name: config/disks_auto_generic/lvm | Create a logical volume from volume group
           become: true
@@ -95,12 +142,20 @@
             lv: "{{ lvmparams.lv_name }}"
             size: "{{ lvmparams.lv_size }}"
 
+        - name: config/disks_auto_generic/lvm | See if the logical volume already has a filesystem
+          become: true
+          ansible.builtin.command: blkid -o value -s TYPE /dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}
+          register: r__lv_fstype
+          changed_when: false
+          failed_when: r__lv_fstype.rc not in [0, 2]
+
         - name: config/disks_auto_generic/lvm | Create filesystem(s) on attached volume(s)
           become: true
           community.general.filesystem:
             fstype: "{{ disks_auto_generic__hostvols[0].fstype }}"
             dev: "/dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}"
             force: false
+          when: r__lv_fstype.stdout | trim == ''
 
         - name: config/disks_auto_generic/lvm | Mount created filesytem(s) persistently
           become: true
@@ -109,7 +164,7 @@
             src: "/dev/{{ lvmparams.vg_name }}/{{ lvmparams.lv_name }}"
             fstype: "{{ disks_auto_generic__hostvols[0].fstype }}"
             state: mounted
-            opts: "{{ '_netdev' ~ (',' ~ disks_auto_generic__hostvols[0].opts if disks_auto_generic__hostvols[0].opts is defined and disks_auto_generic__hostvols[0].opts else '') }}"
+            opts: "{{ ('_netdev,nofail,x-systemd.device-timeout=30s' if disks_auto_generic__hostvols[0].luks else '_netdev') ~ (',' ~ disks_auto_generic__hostvols[0].opts if disks_auto_generic__hostvols[0].opts is defined and disks_auto_generic__hostvols[0].opts else '') }}"
       vars:
         raid_vols_devices: "{{ disks_auto_generic__hostvols | map(attribute='device') | list }}"
       when: raid_vols_devices | length > 0

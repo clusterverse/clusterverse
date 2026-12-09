@@ -57,6 +57,57 @@
   vars:
     xfs_in_auto_volumes: "{{ cluster_vars | json_query(\"*.hosttype_vars | [0].*.auto_volumes[] | [?fstype==`xfs`] \") | length > 0 }}"
 
+- name: config/pkgs | ensure cryptsetup is installed when any auto_volume uses LUKS
+  block:
+    - name: config/pkgs | ensure cryptsetup is installed when any auto_volume uses LUKS (deb)
+      become: true
+      ansible.builtin.apt:
+        name: ['cryptsetup']
+        update_cache: true
+      when: ansible_facts['os_family'] == 'Debian' and luks_in_auto_volumes
+
+    - name: config/pkgs | ensure cryptsetup is installed when any auto_volume uses LUKS (rhel)
+      become: true
+      ansible.builtin.dnf:
+        name: ['cryptsetup']
+      when: ansible_facts['os_family'] == 'RedHat' and luks_in_auto_volumes
+
+    # Ubuntu 24.10+ (and RHEL 10 / recent Fedora) moved the crypttab generator
+    # out of the systemd package. Without it, /etc/crypttab is ignored at boot:
+    # the mapper never appears and fstab waits out the device timeout.
+    # Older releases still ship the generator inside systemd, and this package
+    # name does not exist there, so only install it when the package is known.
+    - name: config/pkgs | see whether systemd-cryptsetup is a separate package (deb)
+      become: true
+      ansible.builtin.command: apt-cache show systemd-cryptsetup
+      register: r__systemd_cryptsetup_deb
+      changed_when: false
+      failed_when: false
+      when: ansible_facts['os_family'] == 'Debian' and luks_in_auto_volumes
+
+    - name: config/pkgs | install systemd-cryptsetup so crypttab is applied at boot (deb)
+      become: true
+      ansible.builtin.apt:
+        name: ['systemd-cryptsetup']
+        state: present
+      when: ansible_facts['os_family'] == 'Debian' and luks_in_auto_volumes and (r__systemd_cryptsetup_deb.rc | default(1) == 0)
+
+    - name: config/pkgs | see whether systemd-cryptsetup is a separate package (rhel)
+      become: true
+      ansible.builtin.command: dnf info -q systemd-cryptsetup
+      register: r__systemd_cryptsetup_rpm
+      changed_when: false
+      failed_when: false
+      when: ansible_facts['os_family'] == 'RedHat' and luks_in_auto_volumes
+
+    - name: config/pkgs | install systemd-cryptsetup so crypttab is applied at boot (rhel)
+      become: true
+      ansible.builtin.dnf:
+        name: ['systemd-cryptsetup']
+      when: ansible_facts['os_family'] == 'RedHat' and luks_in_auto_volumes and (r__systemd_cryptsetup_rpm.rc | default(1) == 0)
+  vars:
+    luks_in_auto_volumes: "{{ (cluster_vars[buildenv].hosttype_vars | json_query(\"*.auto_volumes[] | [?luks]\") | default([], true) | length) > 0 }}"
+
 - name: config/pkgs | remove fwupd
   become: true
   ansible.builtin.apt:

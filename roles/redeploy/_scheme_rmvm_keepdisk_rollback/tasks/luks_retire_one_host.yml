@@ -1,0 +1,39 @@
+---
+
+- name: "_scheme_rmvm_keepdisk_rollback | Previous LUKS keys for {{ luks_handoff_host.path | basename }}"
+  ansible.builtin.find:
+    paths: "{{ luks_handoff_host.path }}"
+    patterns: "*.key"
+    excludes: "*.key.new"
+    file_type: file
+  delegate_to: localhost
+  become: false
+  register: r__luks_old_keys
+
+- name: "_scheme_rmvm_keepdisk_rollback | Remove the previous slot on {{ luks_handoff_host.path | basename }}"
+  ansible.builtin.include_tasks: luks_retire_one_key.yml
+  loop: "{{ r__luks_old_keys.files }}"
+  loop_control:
+    loop_var: luks_old_key
+    label: "{{ luks_old_key.path | basename }}"
+
+- name: "_scheme_rmvm_keepdisk_rollback | Remove the key handoff for {{ luks_handoff_host.path | basename }}"
+  ansible.builtin.file:
+    path: "{{ luks_handoff_host.path }}"
+    state: absent
+  delegate_to: localhost
+  become: false
+
+# rmdir refuses a directory that still holds another VM's keys.
+- name: _scheme_rmvm_keepdisk_rollback | Remove empty LUKS handoff directories
+  ansible.builtin.command:
+    argv:
+      - rmdir
+      - "{{ item }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: false
+  loop:
+    - "/tmp/clusterverse-luks-keys/{{ cluster_name }}"
+    - /tmp/clusterverse-luks-keys

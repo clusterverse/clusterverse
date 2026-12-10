@@ -25,13 +25,13 @@ cluster_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
           - { mountpoint: "/media/mysvc1", volume_size: 1, provisioning_type: "thin", fstype: "ext4" }  # optional guest LUKS: luks: true, or luks: { name: mysvc1 }. Requires luks_passphrase, typed at boot.
           - { mountpoint: "/media/mysvc2", volume_size: 1, provisioning_type: "thin", fstype: "ext4", opts: "noatime" }
         flavor: { num_cpus: "2", memory_mb: "2048" }
         version: "{{sys_version | default('')}}"
-        networks: [ &sysdisks2_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
+        networks: [ &sysdisks_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
         region_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 1, c: 0 }
@@ -45,7 +45,7 @@ cluster_vars:
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: { num_cpus: "2", memory_mb: "2048" }
 #        version: "{{sys_version | default('')}}"
-#        networks: [ &sysdisks2lvm_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
+#        networks: [ &sysdiskslvm_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
 #        region_vars:
 #          dougalab-east:
 #            vms_by_zone: { a: 1, b: 0, c: 0 }

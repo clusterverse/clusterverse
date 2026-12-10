@@ -33,12 +33,12 @@ cluster_vars:
 ##            base_image: "ami-0ca305251a019b06b"   # eu-west-1 26.04 amd64 hvm-ssd 20260503.
 ##            key_name: "pre-stored-keypair-name"
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
           - { device_name: "/dev/sda1", mountpoint: "/", fstype: "ext4", volume_type: "gp3", volume_size: 8, encrypted: true, delete_on_termination: true }
           - { device_name: "/dev/sdf", mountpoint: "/media/mysvc", fstype: "xfs", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true, perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc }. Requires luks_passphrase, typed at boot. `encrypted` is EBS encryption, not LUKS.
           - { device_name: "/dev/sdg", mountpoint: "/media/mysvc2", fstype: "xfs", opts: "noatime", volume_type: "gp3", volume_size: 1, iops: 3000, encrypted: true, delete_on_termination: true }
-        version: "{{sysdisks_version | default('')}}"
+        version: "{{sys_version | default('')}}"
         region_vars:
           eu-west-1:
             vpc_name: "{{buildenv}}"
@@ -58,7 +58,7 @@ cluster_vars:
 #          - { device_name: "/dev/sdg", mountpoint: "/media/mysvc", fstype: "ext4", opts: "noatime", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true }
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: t3a.micro
-#        version: "{{sysdisks_version | default('')}}"
+#        version: "{{sys_version | default('')}}"
 #        region_vars:
 #          eu-west-1:
 #            vpc_name: "{{buildenv}}"

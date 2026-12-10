@@ -32,13 +32,13 @@ cluster_vars:
             # vpc_subnet_name: ""     # Optional custom subnet name for this region (leave unset/empty for auto-created subnets)
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
           - { auto_delete: true, interface: "SCSI", volume_size: 1, mountpoint: "/media/mysvc1", fstype: "ext4", perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc1 }. Requires luks_passphrase, typed at boot.
           - { auto_delete: true, interface: "SCSI", volume_size: 1, mountpoint: "/media/mysvc2", fstype: "ext4", opts: "noatime" }
         flavor: "e2-small"
         os_disk_size_gb: "25"              # This is optional, and if set, MUST be bigger than the original image size (20GB on GCP)
-        version: "{{sysdisks_version | default('')}}"
+        version: "{{sys_version | default('')}}"
         region_vars:
           europe-west4:
             vms_by_zone: { a: 1, b: 1, c: 0 }
@@ -52,7 +52,7 @@ cluster_vars:
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: "e2-small"
 #        os_disk_size_gb: "25"              # This is optional, and if set, MUST be bigger than the original image size (20GB on GCP)
-#        version: "{{sysdisks_version | default('')}}"
+#        version: "{{sys_version | default('')}}"
 #        region_vars:
 #          europe-west4:
 #            vms_by_zone: { a: 1, b: 0, c: 0 }

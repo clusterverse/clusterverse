@@ -25,29 +25,19 @@ cluster_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
           - { mountpoint: "/", size_gb: 18, vdiskformat: "raw" }                            # root volume. interface: SCSI (default), SATA, or virtio. size_gb must be >= the clone source. vdiskformat: 'raw' or 'qcow2' (converted with qemu-img if it differs from the gold image; omitted = gold image format)
           - { mountpoint: "/media/mysvc1", size_gb: 1, fstype: "xfs" }
-          - { mountpoint: "/media/mysvc2", size_gb: 1, fstype: "ext4", opts: "noatime", vdiskformat: "raw" }  # 'raw' or 'qcow2' [default]. Optional guest LUKS: `luks: true` or `luks: { name: mysvc2 }`. Requires luks_passphrase, typed at boot. Not valid on mountpoint '/'.
+          - { mountpoint: "/media/mysvc2", size_gb: 1, fstype: "ext4", opts: "noatime", vdiskformat: "raw" }  # opts: <disk mounting options>   vdiskformat: 'raw' or 'qcow2' [default]
+          - { mountpoint: "/media/mysvc3", size_gb: 1, fstype: "ext4", luks: { name: mysvc3 } }               # Optional guest LUKS: `luks: true` or `luks: { name: mysvc2 }`. Requires luks_passphrase, typed at boot. Not valid on mountpoint '/'.
         flavor: { num_cpus: "2", memory_mb: "2048" }
         version: "{{sys_version | default('')}}"
-        networks: [ &sysdisks2_NET1 { interface_type: "bridge", source_dev: "br0" } ]
+        networks: [ &sysdisks_NET1 { interface_type: "bridge", source_dev: "br0" } ]
         region_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 1, c: 0 }
           dougalab-west:
-            vms_by_zone: { a: 1, b: 0, c: 0 }
-
-      sysdisks2luks:
-        auto_volumes:
-          - { mountpoint: "/media/mysvc1", size_gb: 1, fstype: "ext4", luks: { name: mysvc1 } }
-          - { mountpoint: "/media/mysvc2", size_gb: 1, fstype: "ext4", luks: { name: mysvc2 } }
-        flavor: { num_cpus: "2", memory_mb: "2048" }
-        version: "{{sys_version | default('')}}"
-        networks: [ &sysdisks2luks_NET1 { interface_type: "bridge", source_dev: "br0" } ]
-        region_vars:
-          dougalab-east:
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
       sysdiskslvm:
@@ -57,23 +47,23 @@ cluster_vars:
         lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
         flavor: { num_cpus: "2", memory_mb: "2048" }
         version: "{{sys_version | default('')}}"
-        networks: [ &sysdisks2lvm_NET1 { interface_type: "bridge", source_dev: "br0" } ]
+        networks: [ &sysdiskslvm_NET1 { interface_type: "bridge", source_dev: "br0" } ]
         region_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
-      sysdiskslvmluks:
-        auto_volumes:
-          - { mountpoint: "/media/mysvc", size_gb: 1, fstype: "ext4", opts: "noatime", luks: { name: mysvc-d1 } }  # with lvmparams, set luks on every disk or on none. name is the mapper name when disks share a mountpoint. LUKS is opened first; LVM is built on the mapped devices.
-          - { mountpoint: "/media/mysvc", size_gb: 1, fstype: "ext4", opts: "noatime", luks: { name: mysvc-d2 } }
-        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
-        flavor: { num_cpus: "2", memory_mb: "2048" }
-        version: "{{sys_version | default('')}}"
-        networks: [ &sysdiskslvmluks_NET1 { interface_type: "bridge", source_dev: "br0" } ]
-        region_vars:
-          dougalab-east:
-            vms_by_zone: { a: 1, b: 0, c: 0 }
-
+#      sysdiskslvmluks:
+#        auto_volumes:
+#          - { mountpoint: "/media/mysvc", size_gb: 1, fstype: "ext4", opts: "noatime", luks: { name: mysvc-d1 } }  # with lvmparams, set luks on every disk or on none. Each disk needs its own luks.name - the mapper name when disks share a mountpoint. LUKS is opened first; LVM is built on the mapped devices.
+#          - { mountpoint: "/media/mysvc", size_gb: 1, fstype: "ext4", opts: "noatime", luks: { name: mysvc-d2 } }
+#        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
+#        flavor: { num_cpus: "2", memory_mb: "2048" }
+#        version: "{{sys_version | default('')}}"
+#        networks: [ &sysdiskslvmluks_NET1 { interface_type: "bridge", source_dev: "br0" } ]
+#        region_vars:
+#          dougalab-east:
+#            vms_by_zone: { a: 1, b: 0, c: 0 }
+#
 #      sysnets-multizone:
 #        auto_volumes: [ ]
 #        flavor: { num_cpus: "2", memory_mb: "2048" }

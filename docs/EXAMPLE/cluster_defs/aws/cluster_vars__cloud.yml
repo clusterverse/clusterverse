@@ -31,7 +31,7 @@ cluster_vars:
         name: ansible
         ssh_authorized_keys: [ "{%- if _host_ssh_connection_cfg is defined and 'ansible_ssh_private_key_contents' in _host_ssh_connection_cfg -%}{{ lookup('pipe', 'echo ' ~ ((_host_ssh_connection_cfg.ansible_ssh_private_key_contents | regex_replace('\\\\n', '\\n') ~ '\\n') | b64encode) ~ ' | base64 -d | ssh-keygen -y -f /dev/stdin') }}{%- elif ansible_ssh_private_key_file is defined -%}{{ lookup('pipe', 'ssh-keygen -y -f ' ~ (ansible_ssh_private_key_file | quote)) }}{%- endif -%}" ]
     {% if update_os is defined and update_os | bool %}
-    runcmd: ['sh', '-c', 'if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get -y dist-upgrade && apt-get -y autoclean && apt-get -y autoremove; elif command -v dnf >/dev/null 2>&1; then dnf -y upgrade --refresh && dnf -y autoremove && dnf clean all; elif command -v yum >/dev/null 2>&1; then yum -y update && yum -y autoremove && yum clean all; fi']
+    runcmd: [['sh', '-c', 'if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get -y dist-upgrade && apt-get -y autoclean && apt-get -y autoremove; elif command -v dnf >/dev/null 2>&1; then dnf -y upgrade --refresh && dnf -y autoremove && dnf clean all; elif command -v yum >/dev/null 2>&1; then yum -y update && yum -y autoremove && yum clean all; fi']]
     {% endif %}
 #    swap: { filename: /swap.img, size: auto, maxsize: 4G }
   secgroups_existing: []

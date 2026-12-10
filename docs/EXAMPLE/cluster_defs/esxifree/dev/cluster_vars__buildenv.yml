@@ -11,7 +11,9 @@ cluster_vars:
 #        ssh_args (proxy_only): "{{ ((' -o ProxyCommand=\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' %h %p\"') if lookup('env', 'HTTP_PROXY') != '' else '') }}"
 #        ssh_args (bastion_and_proxy): "{{ '-o ProxyCommand=\"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ./id_rsa__cv_bastion__' ~ cluster_name ~ ((' -o ProxyCommand=\\\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' bastion.example.com 22\\\"') if lookup('env', 'HTTP_PROXY') != '' else '') ~ ' user@bastion.example.com -W %h:%p\"' }}"
 #        ssh_priv_key: "{{ lookup('env', 'BASTION_SSH_PRIVATE_KEY_CONTENTS') | default ('') }}"       # NOTE: This can either be sourced from environment (BASTION_SSH_PRIVATE_KEY_CONTENTS), or defined inline here (perhaps vaulted).
-#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}                      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+    luks_passphrase: "{{ lookup('env', 'LUKS_PASSPHRASE') }}"                     # Password typed at boot for guest LUKS data volumes. Required when any auto_volume sets luks. Not written to the guest.
+    luks_passphrase_previous: "{{ lookup('env', 'LUKS_PASSPHRASE_PREVIOUS') }}"   # Optional. Passphrase that unlocks existing volumes. The play enrolls luks_passphrase, then removes this one. Leave unset when not rotating.
 
     hosttype_vars:
       sys:
@@ -23,13 +25,13 @@ cluster_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 0, c: 0 }
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
-          - { mountpoint: "/media/mysvc1", volume_size: 1, provisioning_type: "thin", fstype: "ext4" }
+          - { mountpoint: "/media/mysvc1", volume_size: 1, provisioning_type: "thin", fstype: "ext4" }  # optional guest LUKS: luks: true, or luks: { name: mysvc1 }. Requires luks_passphrase, typed at boot.
           - { mountpoint: "/media/mysvc2", volume_size: 1, provisioning_type: "thin", fstype: "ext4", opts: "noatime" }
         flavor: { num_cpus: "2", memory_mb: "2048" }
         version: "{{sys_version | default('')}}"
-        networks: [ &sysdisks2_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
+        networks: [ &sysdisks_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
         region_vars:
           dougalab-east:
             vms_by_zone: { a: 1, b: 1, c: 0 }
@@ -43,7 +45,7 @@ cluster_vars:
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: { num_cpus: "2", memory_mb: "2048" }
 #        version: "{{sys_version | default('')}}"
-#        networks: [ &sysdisks2lvm_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
+#        networks: [ &sysdiskslvm_NET1 { networkName: "VM Network", virtualDev: vmxnet3 } ]
 #        region_vars:
 #          dougalab-east:
 #            vms_by_zone: { a: 1, b: 0, c: 0 }

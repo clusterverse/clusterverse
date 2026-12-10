@@ -1,0 +1,257 @@
+---
+# Open one LUKS container and record it in /etc/crypttab.
+#
+# Required vars:
+#   luks_raw_device: OS path of the block device to format/open
+#   luks_vol:        auto_volume with luks: true, or luks: { name: <mapper> }.
+#
+# Without luks.name, the mapper name is cv- plus device_name, volname, or mountpoint.
+# The secret is cluster_vars[buildenv].luks_passphrase. It is used only in this
+# play (luks_device marks it no_log) and is never written to the guest.
+# crypttab's password field is "-" so systemd asks for it at boot.
+#
+# luks_passphrase_previous rotates a header that is already LUKS. The new
+# passphrase is enrolled and tested first; the previous slot is removed only
+# after that succeeds. A blank disk ignores it. A header that neither
+# passphrase opens is left unchanged. Equal values are ignored.
+#
+# crypttab opts include nofail. Without it, systemd-cryptsetup-generator sets
+# JobTimeoutSec=infinity on the mapper device, and shutdown waits forever for
+# that device to disappear. nofail does not skip the password prompt: the
+# cryptsetup service is still started and the mount still waits for the mapper.
+# _netdev is set on the crypttab entry as well as the mount, so the two stay
+# in the same boot order.
+#
+# This file does not start systemd-cryptsetup@. disks_luks_adopt.yml does that
+# after the filesystem is mounted, so the first shutdown unmounts and detaches
+# instead of waiting out the default device stop timeout.
+#
+# An existing non-LUKS signature is refused. An existing LUKS header that
+# neither passphrase opens is left unchanged.
+# disks_luks_mapper records the mapper name, keyed by the raw device and by
+# device_name or volname, for the mkfs and mount tasks that follow.
+
+- name: "config/disks_luks | Open {{ luks_vol.mountpoint | default(luks_raw_device) }}"
+  block:
+    - name: "config/disks_luks | LUKS volume has a block device ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: luks_raw_device | default('') | length > 0
+        fail_msg: "No block device found for LUKS volume {{ luks_vol.mountpoint | default('?') }} ({{ luks_vol.device_name | default(luks_vol.volname | default('')) }})."
+
+    - name: "config/disks_luks | Boot passphrase is set ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: luks_passphrase is string and luks_passphrase | length > 0 and luks_passphrase is not search('[\r\n]')
+        fail_msg: "cluster_vars[{{ buildenv }}].luks_passphrase must be a non-empty single line. It is the password typed at boot to unlock {{ luks_dm_name }}."
+
+    - name: "config/disks_luks | Previous passphrase is a single line when set ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when: luks_passphrase_previous | length > 0
+      ansible.builtin.assert:
+        that: luks_passphrase_previous is string and luks_passphrase_previous is not search('[\r\n]')
+        fail_msg: "cluster_vars[{{ buildenv }}].luks_passphrase_previous must be a single line. It is removed after {{ luks_dm_name }} accepts luks_passphrase."
+
+    - name: config/disks_luks | Remember whether a different previous passphrase was supplied
+      ansible.builtin.set_fact:
+        luks_rotate: "{{ ((luks_passphrase_previous | length > 0) and (luks_passphrase_previous != luks_passphrase)) | bool }}"
+
+    - name: config/disks_luks | Read the current signature
+      become: true
+      ansible.builtin.command: blkid -o value -s TYPE {{ luks_raw_device }}
+      register: r__luks_existing_type
+      changed_when: false
+      failed_when: r__luks_existing_type.rc not in [0, 2]
+
+    - name: "config/disks_luks | Refuse to LUKS-format a device that already has another signature ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      ansible.builtin.assert:
+        that: r__luks_existing_type.stdout | trim in ['', 'crypto_LUKS']
+        fail_msg: "Refusing to create LUKS on {{ luks_raw_device }} ({{ luks_vol.mountpoint | default('') }}): it already has a {{ r__luks_existing_type.stdout | trim }} signature."
+
+    - name: "config/disks_luks | Test the boot passphrase against an existing container ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when: r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+      become: true
+      ansible.builtin.command:
+        argv:
+          - cryptsetup
+          - open
+          - --test-passphrase
+          - --key-file
+          - "-"
+          - "{{ luks_raw_device }}"
+        # Exact passphrase bytes. A trailing newline would not match the boot prompt or luks_device.
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      register: r__luks_pass_test
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: config/disks_luks | Remember whether the boot passphrase unlocks this volume
+      ansible.builtin.set_fact:
+        luks_unlock_ok: "{{ ((r__luks_existing_type.stdout | trim != 'crypto_LUKS') or ((r__luks_pass_test.rc | default(1)) == 0)) | bool }}"
+
+    - name: "config/disks_luks | Passphrase test failed for a reason other than a rejected key ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - not (luks_unlock_ok | bool)
+        - "'No key available with this passphrase' not in luks_pass_test_output"
+        - "'No usable keyslot' not in luks_pass_test_output"
+      ansible.builtin.fail:
+        msg: "Could not test the LUKS passphrase on {{ luks_raw_device }} ({{ luks_dm_name }}): {{ luks_pass_test_output }}"
+      vars:
+        luks_pass_test_output: "{{ (r__luks_pass_test.stderr | default('')) ~ (r__luks_pass_test.stdout | default('')) }}"
+
+    - name: "config/disks_luks | Test the previous passphrase against an existing container ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_rotate | bool
+      become: true
+      ansible.builtin.command:
+        argv:
+          - cryptsetup
+          - open
+          - --test-passphrase
+          - --key-file
+          - "-"
+          - "{{ luks_raw_device }}"
+        stdin: "{{ luks_passphrase_previous }}"
+        stdin_add_newline: false
+      register: r__luks_prev_test
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: config/disks_luks | Remember whether the previous passphrase unlocks this volume
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_rotate | bool
+      ansible.builtin.set_fact:
+        luks_previous_unlocks: "{{ ((r__luks_prev_test.rc | default(1)) == 0) | bool }}"
+
+    - name: config/disks_luks | No previous passphrase to rotate
+      when: not (r__luks_existing_type.stdout | trim == 'crypto_LUKS' and (luks_rotate | bool))
+      ansible.builtin.set_fact:
+        luks_previous_unlocks: false
+
+    - name: "config/disks_luks | Previous passphrase test failed for a reason other than a rejected key ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_rotate | bool
+        - (r__luks_prev_test.rc | default(1)) != 0
+        - "'No key available with this passphrase' not in luks_prev_test_output"
+        - "'No usable keyslot' not in luks_prev_test_output"
+      ansible.builtin.fail:
+        msg: "Could not test the previous LUKS passphrase on {{ luks_raw_device }} ({{ luks_dm_name }}): {{ luks_prev_test_output }}"
+      vars:
+        luks_prev_test_output: "{{ (r__luks_prev_test.stderr | default('')) ~ (r__luks_prev_test.stdout | default('')) }}"
+
+    - name: "config/disks_luks | Refusing to format a container the passphrase cannot open ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - not (luks_unlock_ok | bool)
+        - not (luks_previous_unlocks | bool)
+        - not (luks_rotate | bool)
+      ansible.builtin.fail:
+        msg: "{{ luks_raw_device }} ({{ luks_dm_name }}) is already LUKS and the configured passphrase does not unlock it. Refusing to format it. To change the passphrase, set cluster_vars[{{ buildenv }}].luks_passphrase_previous to the one that unlocks it now."
+
+    - name: "config/disks_luks | Refusing to format a container neither passphrase can open ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - not (luks_unlock_ok | bool)
+        - not (luks_previous_unlocks | bool)
+        - luks_rotate | bool
+      ansible.builtin.fail:
+        msg: "{{ luks_raw_device }} ({{ luks_dm_name }}) is already LUKS and neither luks_passphrase nor luks_passphrase_previous unlocks it. Refusing to format it."
+
+    - name: "config/disks_luks | Enroll the new passphrase ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_previous_unlocks | bool
+        - not (luks_unlock_ok | bool)
+      become: true
+      community.crypto.luks_device:
+        device: "{{ luks_raw_device }}"
+        passphrase: "{{ luks_passphrase_previous }}"
+        new_passphrase: "{{ luks_passphrase }}"
+        state: present
+
+    - name: "config/disks_luks | Test the new passphrase after enrollment ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_previous_unlocks | bool
+        - not (luks_unlock_ok | bool)
+      become: true
+      ansible.builtin.command:
+        argv:
+          - cryptsetup
+          - open
+          - --test-passphrase
+          - --key-file
+          - "-"
+          - "{{ luks_raw_device }}"
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      register: r__luks_rekey_test
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: "config/disks_luks | New passphrase does not unlock after enrollment ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_previous_unlocks | bool
+        - not (luks_unlock_ok | bool)
+        - (r__luks_rekey_test.rc | default(1)) != 0
+      ansible.builtin.fail:
+        msg: "Enrolled the new passphrase on {{ luks_raw_device }} ({{ luks_dm_name }}) but it does not unlock the volume. The previous passphrase was left in place."
+
+    - name: config/disks_luks | Remember that the new passphrase unlocks this volume
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_previous_unlocks | bool
+        - not (luks_unlock_ok | bool)
+        - (r__luks_rekey_test.rc | default(1)) == 0
+      ansible.builtin.set_fact:
+        luks_unlock_ok: true
+
+    - name: "config/disks_luks | Remove the previous passphrase ({{ luks_vol.mountpoint | default(luks_dm_name) }})"
+      when:
+        - r__luks_existing_type.stdout | trim == 'crypto_LUKS'
+        - luks_previous_unlocks | bool
+        - luks_unlock_ok | bool
+      become: true
+      community.crypto.luks_device:
+        device: "{{ luks_raw_device }}"
+        remove_passphrase: "{{ luks_passphrase_previous }}"
+        state: present
+
+    - name: config/disks_luks | Create and open the LUKS container
+      become: true
+      community.crypto.luks_device:
+        device: "{{ luks_raw_device }}"
+        name: "{{ luks_dm_name }}"
+        passphrase: "{{ luks_passphrase }}"
+        state: opened
+
+    - name: config/disks_luks | Read the LUKS container UUID
+      become: true
+      ansible.builtin.command: cryptsetup luksUUID {{ luks_raw_device }}
+      register: r__luks_uuid
+      changed_when: false
+
+    - name: config/disks_luks | Persist the unlock in crypttab
+      become: true
+      community.general.crypttab:
+        name: "{{ luks_dm_name }}"
+        backing_device: "UUID={{ r__luks_uuid.stdout | trim }}"
+        password: "-"       # "-" is not a path. Omitting password leaves an existing keyfile path in place, because the module updates the field only when the new value is not null.
+        opts: luks,nofail,_netdev
+        state: present
+
+    - name: config/disks_luks | Remember the mapper name
+      ansible.builtin.set_fact:
+        disks_luks_mapper: "{{ disks_luks_mapper | default({}) | combine({ (luks_raw_device): luks_dm_name, (_luks_key): luks_dm_name }) }}"
+      vars:
+        _luks_key: "{{ luks_vol.device_name | default(luks_vol.volname | default(luks_vol.mountpoint, true), true) }}"
+  vars:
+    luks_dm_name: "{{ luks_vol.luks.name if ((luks_vol.luks | default(false)) is mapping and (luks_vol.luks.name | default('', true) | length) > 0) else ('cv-' ~ ((luks_vol.device_name | default(luks_vol.volname | default(luks_vol.mountpoint | default('vol', true), true), true)) | regex_replace('[^A-Za-z0-9_.-]', '-') | regex_replace('^-+|-+$', '') | default('vol', true))) }}"
+    luks_passphrase: "{{ cluster_vars[buildenv].luks_passphrase | default('', true) }}"
+    luks_passphrase_previous: "{{ cluster_vars[buildenv].luks_passphrase_previous | default('', true) }}"

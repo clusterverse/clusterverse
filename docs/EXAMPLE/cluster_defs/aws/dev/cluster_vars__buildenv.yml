@@ -16,7 +16,9 @@ cluster_vars:
 #        ssh_args (bastion_and_proxy): "{{ '-o ProxyCommand=\"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ./id_rsa__cv_bastion__' ~ cluster_name ~ ((' -o ProxyCommand=\\\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' bastion.example.com 22\\\"') if lookup('env', 'HTTP_PROXY') != '' else '') ~ ' user@bastion.example.com -W %h:%p\"' }}"
 #        ssh_priv_key: "{{ lookup('env', 'BASTION_SSH_PRIVATE_KEY_CONTENTS') | default ('') }}"       # NOTE: This can either be sourced from environment (BASTION_SSH_PRIVATE_KEY_CONTENTS), or defined inline here (perhaps vaulted).
     termination_protection: "no"
-#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}                      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+    luks_passphrase: "{{ lookup('env', 'LUKS_PASSPHRASE') }}"                     # Password typed at boot for guest LUKS data volumes. Required when any auto_volume sets luks. Not written to the guest.
+    luks_passphrase_previous: "{{ lookup('env', 'LUKS_PASSPHRASE_PREVIOUS') }}"   # Optional. Passphrase that unlocks existing volumes. The play enrolls luks_passphrase, then removes this one. Leave unset when not rotating.
 
     hosttype_vars:
       sys:
@@ -31,12 +33,12 @@ cluster_vars:
 ##            base_image: "ami-0ca305251a019b06b"   # eu-west-1 26.04 amd64 hvm-ssd 20260503.
 ##            key_name: "pre-stored-keypair-name"
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
           - { device_name: "/dev/sda1", mountpoint: "/", fstype: "ext4", volume_type: "gp3", volume_size: 8, encrypted: true, delete_on_termination: true }
-          - { device_name: "/dev/sdf", mountpoint: "/media/mysvc", fstype: "xfs", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true, perms: { owner: "root", group: "root", mode: '0775' } }
+          - { device_name: "/dev/sdf", mountpoint: "/media/mysvc", fstype: "xfs", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true, perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc }. Requires luks_passphrase, typed at boot. `encrypted` is EBS encryption, not LUKS.
           - { device_name: "/dev/sdg", mountpoint: "/media/mysvc2", fstype: "xfs", opts: "noatime", volume_type: "gp3", volume_size: 1, iops: 3000, encrypted: true, delete_on_termination: true }
-        version: "{{sysdisks_version | default('')}}"
+        version: "{{sys_version | default('')}}"
         region_vars:
           eu-west-1:
             vpc_name: "{{buildenv}}"
@@ -56,7 +58,7 @@ cluster_vars:
 #          - { device_name: "/dev/sdg", mountpoint: "/media/mysvc", fstype: "ext4", opts: "noatime", volume_type: "gp3", volume_size: 1, encrypted: true, delete_on_termination: true }
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: t3a.micro
-#        version: "{{sysdisks_version | default('')}}"
+#        version: "{{sys_version | default('')}}"
 #        region_vars:
 #          eu-west-1:
 #            vpc_name: "{{buildenv}}"

@@ -75,6 +75,19 @@
   include_tasks: disks_auto_generic.yml
   when: cluster_vars.cloud_type not in ["aws", "gcp", "azure", "libvirt"]
 
+# crypttab and fstab are already written, and the mapper is already open and mounted. systemd-cryptsetup@.service is still inactive: nothing will detach the mapper on this boot, so the device stop job waits out the default timeout. The next boot starts the unit
+# daemon-reload is required. It generates the crypt unit (Before=blockdev@dev-mapper-NAME.target) and the mount unit (After= that target), so shutdown unmounts before it detaches. systemctl start does not prompt: the volume is already open, and systemd-cryptsetup attach exits 0 with "already active".
+- name: config | Hand already-open LUKS volumes to systemd
+  become: true
+  ansible.builtin.systemd_service:
+    name: "systemd-cryptsetup@{{ item }}.service"
+    state: started
+    daemon_reload: true
+  loop: "{{ disks_luks_mapper.values() | list | unique }}"
+  loop_control:
+    label: "{{ item }}"
+  when: (disks_luks_mapper | default({}) | length) > 0
+
 - name: config | create DNS A records
   include_tasks: create_dns_a.yml
   when: (cluster_vars.dns_server is truthy) and (cluster_vars.dns_nameserver_zone is truthy)

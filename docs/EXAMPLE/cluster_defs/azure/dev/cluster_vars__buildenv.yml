@@ -16,7 +16,9 @@ cluster_vars:
 #        ssh_args (proxy_only): "{{ ((' -o ProxyCommand=\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' %h %p\"') if lookup('env', 'HTTP_PROXY') != '' else '') }}"
 #        ssh_args (bastion_and_proxy): "{{ '-o ProxyCommand=\"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ./id_rsa__cv_bastion__' ~ cluster_name ~ ((' -o ProxyCommand=\\\"nc -X connect -x ' ~ (lookup('env', 'HTTP_PROXY') | regex_replace('^https?://', '')) ~ ' bastion.example.com 22\\\"') if lookup('env', 'HTTP_PROXY') != '' else '') ~ ' user@bastion.example.com -W %h:%p\"' }}"
 #        ssh_priv_key: "{{ lookup('env', 'BASTION_SSH_PRIVATE_KEY_CONTENTS') | default ('') }}"       # NOTE: This can either be sourced from environment (BASTION_SSH_PRIVATE_KEY_CONTENTS), or defined inline here (perhaps vaulted).
-#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+#    nsupdate_cfg: {server: "", key_name: "", key_secret: ""}                      # If you're using bind9 (or other nsupdate-compatible 'dns_server')
+    luks_passphrase: "{{ lookup('env', 'LUKS_PASSPHRASE') }}"                     # Password typed at boot for guest LUKS data volumes. Required when any auto_volume sets luks. Not written to the guest.
+    luks_passphrase_previous: "{{ lookup('env', 'LUKS_PASSPHRASE_PREVIOUS') }}"   # Optional. Passphrase that unlocks existing volumes. The play enrolls luks_passphrase, then removes this one. Leave unset when not rotating.
 
     hosttype_vars:
       sys:
@@ -31,13 +33,13 @@ cluster_vars:
             vpc_subnet_name_prefix: "{{buildenv}}-public-westeurope-"
             vms_by_zone: { 1: 1, 2: 0, 3: 0 }
 
-      sysdisks2:
+      sysdisks:
         auto_volumes:
-          - { device_name: "0", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc0", fstype: "ext4", perms: { owner: "root", group: "root", mode: '0775' } }
+          - { device_name: "0", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc0", fstype: "ext4", perms: { owner: "root", group: "root", mode: '0775' } }  # optional guest LUKS: luks: true, or luks: { name: mysvc0 }. Requires luks_passphrase, typed at boot.
           - { device_name: "1", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc1", fstype: "ext4", opts: "noatime" }
         flavor: Standard_B1s
         os_disk_size_gb: "35"              # This is optional, and if set, MUST be bigger than the original image size (e.g. 30GB for Ubuntu2004)
-        version: "{{sysdisks_version | default('')}}"
+        version: "{{sys_version | default('')}}"
         region_vars:
           westeurope:
             resource_group: "clusterverse-westeurope"
@@ -56,7 +58,7 @@ cluster_vars:
 #          - { device_name: "1", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc0", fstype: "ext4" }
 #        lvmparams: { vg_name: "vg0", lv_name: "lv0", lv_size: "100%VG" }
 #        flavor: Standard_B1s
-#        version: "{{sysdisks_version | default('')}}"
+#        version: "{{sys_version | default('')}}"
 #        region_vars:
 #          westeurope:
 #            resource_group: "clusterverse-westeurope"
@@ -71,7 +73,7 @@ cluster_vars:
 #          - { device_name: "0", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc0", fstype: "ext4" }
 #          - { device_name: "2", disk_size_gb: 1, storage_account_type: "StandardSSD_LRS", mountpoint: "/media/mysvc2", fstype: "ext4" }
 #        flavor: Standard_B2s    # B1ls only supports 2 disks (B2s supports 4)
-#        version: "{{sysdisks_version | default('')}}"
+#        version: "{{sys_version | default('')}}"
 #        region_vars:
 #          westeurope:
 #            resource_group: "clusterverse-westeurope"

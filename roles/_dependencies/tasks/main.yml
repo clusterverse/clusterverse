@@ -163,6 +163,16 @@
       vars:
         luks_passphrase: "{{ cluster_vars[buildenv].luks_passphrase | default('', true) }}"
 
+    - name: preflight_late | Previous LUKS passphrase is a single line when set
+      ansible.builtin.assert:
+        that: luks_passphrase_previous is string and luks_passphrase_previous is not search('[\r\n]')
+        fail_msg: "cluster_vars[{{ buildenv }}].luks_passphrase_previous must be a single line. It is the passphrase that currently unlocks existing volumes, and it is removed once luks_passphrase is enrolled."
+      when:
+        - (cluster_vars[buildenv].hosttype_vars | json_query("*.auto_volumes[] | [?luks]") | default([], true) | length) > 0
+        - luks_passphrase_previous | length > 0
+      vars:
+        luks_passphrase_previous: "{{ cluster_vars[buildenv].luks_passphrase_previous | default('', true) }}"
+
     - name: preflight_late | LUKS on an LVM volume set is all or nothing
       ansible.builtin.assert:
         that: luks_lvm_mixed in [none, '']

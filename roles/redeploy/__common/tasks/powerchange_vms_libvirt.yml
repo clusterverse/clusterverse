@@ -18,7 +18,7 @@
     command: status
   register: r__virt__status
   until: r__virt__status.status is defined and r__virt__status.status == ('shutdown' if powerchange_new_state == 'stop' else 'running')
-  retries: 10
+  retries: 40           # 2mins to cope with 90s default timeout on force dismount of busy mountpoints
   delay: 3
   with_items: "{{ hosts_to_powerchange }}"
 
